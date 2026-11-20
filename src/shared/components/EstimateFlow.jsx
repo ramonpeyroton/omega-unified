@@ -9,7 +9,7 @@ import Toast from './Toast';
 import StatusBadge from './StatusBadge';
 import ContractTemplate, { buildContractDocFromDom } from './Contract/ContractTemplate';
 import InvoiceTemplate from './Contract/InvoiceTemplate';
-import { ensureMilestonesForContract, markMilestoneReceived, effectiveStatus, sendPaymentReceipt, localDayISO, billEstimateDirect } from '../lib/finance';
+import { ensureMilestonesForContract, ensureMilestonesForEstimate, markMilestoneReceived, effectiveStatus, sendPaymentReceipt, localDayISO, billEstimateDirect } from '../lib/finance';
 import { priceMode, sectionMode, sectionPrice, estimateDiscount } from '../lib/estimatePricing';
 import { logAudit } from '../lib/audit';
 import { apiFetch } from '../lib/apiFetch.js';
@@ -335,6 +335,13 @@ export default function EstimateFlow({ job, user, onBack }) {
 
   // Step 5 — per-milestone invoicing.
   const [milestones, setMilestones] = useState([]);
+  // Step 5 also bills the approved estimates sold WITHOUT a contract
+  // (bill_direct): one block per estimate, [{ estimate, milestones }].
+  const [directBlocks, setDirectBlocks] = useState([]);
+  // Approved estimates that are in no contract and not billed yet — Step 5
+  // offers to bill them here (e.g. a second estimate signed after the
+  // contract, like Brissat's OM-2127).
+  const [unbilledEstimates, setUnbilledEstimates] = useState([]);
   const [loadingMilestones, setLoadingMilestones] = useState(false);
   const [sendingMilestoneId, setSendingMilestoneId] = useState(null);
   const [confirmResendId, setConfirmResendId] = useState(null);
@@ -370,8 +377,9 @@ export default function EstimateFlow({ job, user, onBack }) {
       // picker so they don't pollute the math.
       const isApproved = (e) => e.status === 'approved' || e.status === 'signed' || e.signed_at;
       const approved = list.filter((e) => isApproved(e) && !e.bill_direct);
+      const directList = list.filter((e) => isApproved(e) && e.bill_direct);
       setApprovedEstimates(approved);
-      setDirectEstimates(list.filter((e) => isApproved(e) && e.bill_direct));
+      setDirectEstimates(directList);
 
       // ─── 2. Load the existing contract (if any) ─────────────────
       const { data: rawCtr } = await supabase
@@ -469,8 +477,25 @@ export default function EstimateFlow({ job, user, onBack }) {
       else if (est?.approved_at || est?.signed_at || est?.status === 'approved' || est?.status === 'signed') setStep(2);
       else setStep(1);
 
-      // Step 5 prep — milestones + company info, only if signed.
-      if (ctr?.signed_at) await loadMilestonesAndCompany(ctr);
+      // Step 5 prep — milestones + company info, only if signed. Plus the
+      // estimates billed without a contract, and the approved ones that
+      // ended up in no contract at all (offered for billing here).
+      if (ctr?.signed_at) {
+        await loadMilestonesAndCompany(ctr);
+        await loadDirectBlocks(directList);
+        const { data: allCtrs } = await supabase
+          .from('contracts').select('estimate_id, estimate_ids').eq('job_id', job.id)
+          .or('status.is.null,status.neq.void');
+        const inContract = new Set(pickedIds);
+        (allCtrs || []).forEach((c) => {
+          (Array.isArray(c.estimate_ids) ? c.estimate_ids : []).forEach((id) => inContract.add(id));
+          if (c.estimate_id) inContract.add(c.estimate_id);
+        });
+        setUnbilledEstimates(approved.filter((e) => !inContract.has(e.id)));
+      } else {
+        setDirectBlocks([]);
+        setUnbilledEstimates([]);
+      }
 
       // Pipeline promotion when the user first opens an existing estimate.
       if (est && (!job.pipeline_status || job.pipeline_status === 'new_lead')) {
@@ -526,6 +551,21 @@ export default function EstimateFlow({ job, user, onBack }) {
     }
   }
 
+  // Installments of the estimates billed without a contract, one block per
+  // estimate. Materializes missing rows first (idempotent).
+  async function loadDirectBlocks(directList) {
+    const ests = directList || [];
+    if (!ests.length) { setDirectBlocks([]); return []; }
+    await Promise.all(ests.map((e) => ensureMilestonesForEstimate(e).catch(() => null)));
+    const { data } = await supabase
+      .from('payment_milestones').select('*')
+      .in('estimate_id', ests.map((e) => e.id))
+      .order('order_idx', { ascending: true });
+    const blocks = ests.map((e) => ({ estimate: e, milestones: (data || []).filter((m) => m.estimate_id === e.id) }));
+    setDirectBlocks(blocks);
+    return blocks;
+  }
+
   async function refreshMilestones() {
     if (!contract?.id) return;
     const { data } = await supabase
@@ -533,11 +573,14 @@ export default function EstimateFlow({ job, user, onBack }) {
       .select('*')
       .eq('contract_id', contract.id)
       .order('order_idx', { ascending: true });
-    const next = data || [];
-    setMilestones(next);
-    // If everything has been received → flag the job as completed and
-    // notify the team. Idempotent on `pipeline_status` so a Brenda
-    // mistake-then-undo doesn't spam.
+    const contractRows = data || [];
+    setMilestones(contractRows);
+    const blocks = await loadDirectBlocks(directBlocks.map((b) => b.estimate));
+    const next = [...contractRows, ...blocks.flatMap((b) => b.milestones)];
+    // If everything has been received (contract + estimates billed without
+    // a contract) → flag the job as completed and notify the team.
+    // Idempotent on `pipeline_status` so a Brenda mistake-then-undo
+    // doesn't spam.
     const allPaid = next.length > 0 && next.every((m) => m.status === 'paid');
     if (allPaid && job.pipeline_status !== 'completed') {
       try {
@@ -557,7 +600,9 @@ export default function EstimateFlow({ job, user, onBack }) {
         .update({ due_date: due_date || null, updated_at: new Date().toISOString() })
         .eq('id', milestoneId);
       if (error) throw error;
-      setMilestones((prev) => prev.map((m) => m.id === milestoneId ? { ...m, due_date: due_date || null } : m));
+      const patch = (m) => (m.id === milestoneId ? { ...m, due_date: due_date || null } : m);
+      setMilestones((prev) => prev.map(patch));
+      setDirectBlocks((prev) => prev.map((b) => ({ ...b, milestones: b.milestones.map(patch) })));
     } catch (err) {
       setToast({ type: 'error', message: err.message || 'Could not save due date' });
     }
@@ -723,6 +768,24 @@ export default function EstimateFlow({ job, user, onBack }) {
       setToast({ type: 'error', message: err.message || 'Could not mark as received' });
     } finally {
       setMarkingReceived(false);
+    }
+  }
+
+  // "Bill without a contract" — from the Step 2 picker, or from Step 5 for
+  // an approved estimate that ended up in no contract. The estimate's own
+  // payment plan becomes its installments (Step 5 + Finance → Clients).
+  async function handleBillDirect(e) {
+    const tag = e.estimate_number ? `OM-${e.estimate_number}` : 'this estimate';
+    if (!confirm(`Bill ${tag} ($${Number(e.total_amount || 0).toLocaleString()}) without a contract?\n\nIts payment plan becomes installments you can invoice here (also in Finance → Clients), and it won't be offered for a contract.`)) return;
+    setSaving(true);
+    try {
+      await billEstimateDirect(e, user);
+      setToast({ type: 'success', message: `${tag} is billed without a contract — its installments are ready to invoice.` });
+      await loadData();
+    } catch (err) {
+      setToast({ type: 'error', message: err.message || 'Could not bill it without a contract' });
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -1309,20 +1372,7 @@ export default function EstimateFlow({ job, user, onBack }) {
             perms={perms}
             approvedEstimates={approvedEstimates}
             directEstimates={directEstimates}
-            onBillDirect={async (e) => {
-              const tag = e.estimate_number ? `OM-${e.estimate_number}` : 'this estimate';
-              if (!confirm(`Bill ${tag} ($${Number(e.total_amount || 0).toLocaleString()}) without a contract?\n\nIts payment plan becomes installments in Finance → Clients, and it won't be offered for a contract.`)) return;
-              setSaving(true);
-              try {
-                await billEstimateDirect(e, user);
-                setToast({ type: 'success', message: `${tag} is billed without a contract — collect it in Finance → Clients.` });
-                await loadData();
-              } catch (err) {
-                setToast({ type: 'error', message: err.message || 'Could not bill it without a contract' });
-              } finally {
-                setSaving(false);
-              }
-            }}
+            onBillDirect={handleBillDirect}
             pickedEstimateIds={pickedEstimateIds}
             planSourceEstimateId={planSourceEstimateId}
             onTogglePick={(id, checked) => {
@@ -1574,6 +1624,7 @@ export default function EstimateFlow({ job, user, onBack }) {
               user={user}
               perms={perms}
               milestones={milestones}
+              otherOpen={directBlocks.some((b) => b.milestones.some((m) => m.status !== 'paid'))}
               loading={loadingMilestones}
               sendingMilestoneId={sendingMilestoneId}
               confirmResendId={confirmResendId}
@@ -1581,6 +1632,26 @@ export default function EstimateFlow({ job, user, onBack }) {
               onSend={handleSendMilestoneInvoice}
               onMarkReceived={handleMarkMilestoneReceived}
               onUpdateDueDate={updateMilestoneDueDate}
+            />
+            {directBlocks.map((b) => (
+              <DirectEstimateInvoices
+                key={b.estimate.id}
+                estimate={b.estimate}
+                milestones={b.milestones}
+                perms={perms}
+                sendingMilestoneId={sendingMilestoneId}
+                confirmResendId={confirmResendId}
+                onConfirmResendChange={setConfirmResendId}
+                onSend={handleSendMilestoneInvoice}
+                onMarkReceived={handleMarkMilestoneReceived}
+                onUpdateDueDate={updateMilestoneDueDate}
+              />
+            ))}
+            <UnbilledEstimates
+              estimates={unbilledEstimates}
+              perms={perms}
+              saving={saving}
+              onBill={handleBillDirect}
             />
             {perms.canSendContract && (
               <div className="mt-4 flex justify-center">
@@ -1603,19 +1674,29 @@ export default function EstimateFlow({ job, user, onBack }) {
         aria-hidden="true"
         style={{ position: 'fixed', left: -10000, top: 0, opacity: 0, pointerEvents: 'none' }}
       >
-        {pendingInvoiceMilestone && (
-          <InvoiceTemplate
-            ref={invoiceRef}
-            job={job}
-            estimate={estimate}
-            contract={contract}
-            company={companySettings}
-            milestone={pendingInvoiceMilestone}
-            installmentNumber={(milestones.findIndex((m) => m.id === pendingInvoiceMilestone.id) + 1) || 1}
-            milestones={milestones}
-            totalInstallments={milestones.length || 1}
-          />
-        )}
+        {pendingInvoiceMilestone && (() => {
+          // An installment of an estimate billed without a contract is
+          // invoiced against THAT estimate (its scope, its total, its own
+          // installments) — not the contract.
+          const block = pendingInvoiceMilestone.estimate_id
+            ? directBlocks.find((b) => b.estimate.id === pendingInvoiceMilestone.estimate_id)
+            : null;
+          const rows = block ? block.milestones : milestones;
+          return (
+            <InvoiceTemplate
+              ref={invoiceRef}
+              job={job}
+              estimate={block ? block.estimate : estimate}
+              contract={block ? null : contract}
+              totalLabel={block ? 'Estimate total' : 'Contract total'}
+              company={companySettings}
+              milestone={pendingInvoiceMilestone}
+              installmentNumber={(rows.findIndex((m) => m.id === pendingInvoiceMilestone.id) + 1) || 1}
+              milestones={rows}
+              totalInstallments={rows.length || 1}
+            />
+          );
+        })()}
       </div>
 
       {markReceivedFor && (
@@ -2286,11 +2367,13 @@ const PIN_ERRORS = {
 // When every row is `paid`, the parent flips pipeline_status to
 // 'completed' and we show the celebration block instead of the list.
 function Step5Invoices({
-  contract, job, perms, milestones, loading,
+  contract, job, perms, milestones, loading, otherOpen = false,
   sendingMilestoneId, confirmResendId, onConfirmResendChange,
   onSend, onMarkReceived, onUpdateDueDate,
 }) {
-  const allPaid = milestones.length > 0 && milestones.every((m) => m.status === 'paid');
+  // The "Job Completed" block only when nothing is open anywhere — an
+  // estimate billed without a contract may still have installments due.
+  const allPaid = milestones.length > 0 && milestones.every((m) => m.status === 'paid') && !otherOpen;
   const sentCount = milestones.filter((m) => !!m.invoice_sent_at).length;
   const paidCount = milestones.filter((m) => m.status === 'paid').length;
 
@@ -2352,58 +2435,169 @@ function Step5Invoices({
           No installments found yet. The DocuSign webhook materializes them on signing — try refreshing in a few seconds.
         </p>
       ) : (
-        <>
-          {/* Desktop table */}
-          <div className="hidden sm:block overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-omega-stone uppercase text-xs tracking-wider border-b border-gray-200">
-                <tr>
-                  <th className="px-3 py-2 text-left w-10">#</th>
-                  <th className="px-3 py-2 text-left">Installment</th>
-                  <th className="px-3 py-2 text-right">Amount</th>
-                  <th className="px-3 py-2 text-left">Due Date</th>
-                  <th className="px-3 py-2 text-center">Status</th>
-                  <th className="px-3 py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {milestones.map((m, idx) => (
-                  <MilestoneRow
-                    key={m.id}
-                    index={idx + 1}
-                    milestone={m}
-                    perms={perms}
-                    isSending={sendingMilestoneId === m.id}
-                    isConfirmingResend={confirmResendId === m.id}
-                    onConfirmResendChange={onConfirmResendChange}
-                    onSend={onSend}
-                    onMarkReceived={onMarkReceived}
-                    onUpdateDueDate={onUpdateDueDate}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile cards */}
-          <div className="sm:hidden space-y-3">
-            {milestones.map((m, idx) => (
-              <MilestoneCard
-                key={m.id}
-                index={idx + 1}
-                milestone={m}
-                perms={perms}
-                isSending={sendingMilestoneId === m.id}
-                isConfirmingResend={confirmResendId === m.id}
-                onConfirmResendChange={onConfirmResendChange}
-                onSend={onSend}
-                onMarkReceived={onMarkReceived}
-                onUpdateDueDate={onUpdateDueDate}
-              />
-            ))}
-          </div>
-        </>
+        <MilestoneList
+          milestones={milestones}
+          perms={perms}
+          sendingMilestoneId={sendingMilestoneId}
+          confirmResendId={confirmResendId}
+          onConfirmResendChange={onConfirmResendChange}
+          onSend={onSend}
+          onMarkReceived={onMarkReceived}
+          onUpdateDueDate={onUpdateDueDate}
+        />
       )}
+    </section>
+  );
+}
+
+// The installments table (desktop) / cards (mobile) — shared by the
+// contract block and the "billed without a contract" estimate blocks.
+function MilestoneList({
+  milestones, perms, sendingMilestoneId, confirmResendId,
+  onConfirmResendChange, onSend, onMarkReceived, onUpdateDueDate,
+}) {
+  const rowProps = (m, idx) => ({
+    key: m.id,
+    index: idx + 1,
+    milestone: m,
+    perms,
+    isSending: sendingMilestoneId === m.id,
+    isConfirmingResend: confirmResendId === m.id,
+    onConfirmResendChange,
+    onSend,
+    onMarkReceived,
+    onUpdateDueDate,
+  });
+  return (
+    <>
+      {/* Desktop table */}
+      <div className="hidden sm:block overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-omega-stone uppercase text-xs tracking-wider border-b border-gray-200">
+            <tr>
+              <th className="px-3 py-2 text-left w-10">#</th>
+              <th className="px-3 py-2 text-left">Installment</th>
+              <th className="px-3 py-2 text-right">Amount</th>
+              <th className="px-3 py-2 text-left">Due Date</th>
+              <th className="px-3 py-2 text-center">Status</th>
+              <th className="px-3 py-2 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {milestones.map((m, idx) => { const { key, ...p } = rowProps(m, idx); return <MilestoneRow key={key} {...p} />; })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile cards */}
+      <div className="sm:hidden space-y-3">
+        {milestones.map((m, idx) => { const { key, ...p } = rowProps(m, idx); return <MilestoneCard key={key} {...p} />; })}
+      </div>
+    </>
+  );
+}
+
+// One approved estimate billed WITHOUT a contract (estimates.bill_direct):
+// its own installments, invoiced and marked received like the contract's.
+function DirectEstimateInvoices({
+  estimate, milestones, perms,
+  sendingMilestoneId, confirmResendId, onConfirmResendChange,
+  onSend, onMarkReceived, onUpdateDueDate,
+}) {
+  const tag = estimate.estimate_number ? `OM-${estimate.estimate_number}` : 'Estimate';
+  const sentCount = milestones.filter((m) => !!m.invoice_sent_at).length;
+  const paidCount = milestones.filter((m) => m.status === 'paid').length;
+  const approvedOn = estimate.signed_date || estimate.signed_at || estimate.approved_at;
+  return (
+    <section className="mt-4 bg-white rounded-xl border border-gray-200 p-4 md:p-6">
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
+        <div>
+          <h2 className="text-lg font-bold text-omega-charcoal">{tag}</h2>
+          <p className="text-xs text-omega-stone">Approved estimate · billed without a contract</p>
+        </div>
+        {milestones.length > 0 && (
+          <p className="text-xs text-omega-stone">
+            {sentCount} of {milestones.length} sent · {paidCount} of {milestones.length} received
+          </p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div className="p-4 rounded-lg bg-omega-cloud">
+          <p className="text-xs text-omega-stone uppercase font-semibold">Estimate Total</p>
+          <p className="text-lg font-bold text-omega-charcoal mt-1">${Number(estimate.total_amount || 0).toLocaleString()}</p>
+        </div>
+        <div className="p-4 rounded-lg bg-omega-cloud">
+          <p className="text-xs text-omega-stone uppercase font-semibold">Approved</p>
+          <p className="text-lg font-bold text-omega-charcoal mt-1">
+            {approvedOn ? new Date(String(approvedOn).length === 10 ? `${approvedOn}T12:00:00` : approvedOn).toLocaleDateString() : '—'}
+          </p>
+        </div>
+        <div className="p-4 rounded-lg bg-omega-cloud">
+          <p className="text-xs text-omega-stone uppercase font-semibold">Installments</p>
+          <p className="text-lg font-bold text-omega-charcoal mt-1">{milestones.length || '—'}</p>
+        </div>
+      </div>
+
+      {milestones.length === 0 ? (
+        <p className="text-sm text-omega-warning py-6 text-center">No installments yet — refresh in a few seconds.</p>
+      ) : (
+        <MilestoneList
+          milestones={milestones}
+          perms={perms}
+          sendingMilestoneId={sendingMilestoneId}
+          confirmResendId={confirmResendId}
+          onConfirmResendChange={onConfirmResendChange}
+          onSend={onSend}
+          onMarkReceived={onMarkReceived}
+          onUpdateDueDate={onUpdateDueDate}
+        />
+      )}
+    </section>
+  );
+}
+
+// Approved estimates that are in no contract and have no installments —
+// e.g. a second estimate signed after the contract. One click bills it
+// here (no new contract); its payment plan becomes the installments.
+function UnbilledEstimates({ estimates, perms, saving, onBill }) {
+  if (!estimates?.length) return null;
+  return (
+    <section className="mt-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4 md:p-5">
+      <p className="text-sm font-bold text-amber-900 flex items-center gap-2">
+        <Info className="w-4 h-4" /> Approved {estimates.length === 1 ? 'estimate' : 'estimates'} with no installments yet
+      </p>
+      <p className="text-xs text-amber-900/80 mt-1">
+        Not in any contract, so nothing can be invoiced for {estimates.length === 1 ? 'it' : 'them'}. Bill {estimates.length === 1 ? 'it' : 'them'} here without a new contract — the estimate&apos;s payment plan becomes the installments.
+      </p>
+      <ul className="mt-3 space-y-2">
+        {estimates.map((e) => {
+          const tag = e.estimate_number ? `OM-${e.estimate_number}` : 'Estimate';
+          const plan = (Array.isArray(e.payment_plan) ? e.payment_plan : []).filter((p) => Number(p?.percent) > 0 || Number(p?.amount) > 0);
+          return (
+            <li key={e.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg bg-white border border-amber-200 px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-omega-charcoal">
+                  {tag} <span className="font-semibold tabular-nums">· ${Number(e.total_amount || 0).toLocaleString()}</span>
+                </p>
+                <p className="text-xs text-omega-stone mt-0.5">
+                  {e.signed_at ? `Signed ${new Date(e.signed_at).toLocaleDateString()}` : e.approved_at ? `Approved ${new Date(e.approved_at).toLocaleDateString()}` : 'Approved'}
+                  {plan.length > 0 && ` · ${plan.length} installment${plan.length === 1 ? '' : 's'}: ${plan.map((p) => p.label).filter(Boolean).join(' / ')}`}
+                </p>
+              </div>
+              {perms.canSendInvoice && (
+                <button
+                  onClick={() => onBill(e)}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-omega-orange hover:bg-omega-dark text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Bill installments here
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

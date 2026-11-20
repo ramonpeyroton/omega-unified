@@ -37,7 +37,7 @@ function todayLocal() {
 }
 
 const InvoiceTemplate = forwardRef(function InvoiceTemplate(
-  { job, estimate, milestone, contract, company, installmentNumber, totalInstallments, milestones = [] },
+  { job, estimate, milestone, contract, company, installmentNumber, totalInstallments, milestones = [], totalLabel = 'Contract total' },
   ref
 ) {
   // Rows follow the estimate's price format (shared/lib/estimatePricing):
@@ -179,7 +179,7 @@ const InvoiceTemplate = forwardRef(function InvoiceTemplate(
             <div style={{ fontWeight: 700 }}>{projectTitle(job)}</div>
             {job?.address && <div>{job.address}</div>}
             <div style={{ color: '#888', marginTop: 4 }}>
-              Contract total: {money(contractTotal)}
+              {totalLabel}: {money(contractTotal)}
             </div>
           </div>
         </div>
@@ -237,7 +237,7 @@ const InvoiceTemplate = forwardRef(function InvoiceTemplate(
         <table style={{ marginTop: 20, marginLeft: 'auto', borderCollapse: 'collapse', fontSize: 12, minWidth: 300 }}>
           <tbody>
             <tr>
-              <td style={{ padding: '4px 12px', color: '#555' }}>Contract total</td>
+              <td style={{ padding: '4px 12px', color: '#555' }}>{totalLabel}</td>
               <td style={{ padding: '4px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{money(contractTotal)}</td>
             </tr>
             <tr>

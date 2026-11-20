@@ -357,10 +357,13 @@ export default async function handler(req, res) {
     .from('payment_milestones').select('*').eq('id', milestoneId).maybeSingle();
   if (mErr || !milestone) return json(res, 404, { ok: false, error: 'Milestone not found' });
 
+  // Siblings = the installments of the same source (contract, change
+  // order or estimate billed without a contract).
+  const fk = milestone.change_order_id ? 'change_order_id' : milestone.estimate_id ? 'estimate_id' : 'contract_id';
   const { data: siblings } = await supabase
     .from('payment_milestones')
     .select('id, order_idx')
-    .eq('contract_id', milestone.contract_id)
+    .eq(fk, milestone[fk])
     .order('order_idx', { ascending: true });
   const totalInstallments = (siblings || []).length || 1;
   const installmentNumber = Math.max(
