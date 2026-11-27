@@ -623,11 +623,12 @@ iniciar o próximo. Sem trabalho não-commitado entre sprints.
   (JSON de todas as tabelas, gzip, **criptografado** AES-256-GCM) em
   `backups/db/<dia>.json.gz.enc` no R2, 30 dias; arquivos novos copiados em lotes para
   `backups/files/<bucket>/…` (lista via `backup_list_files()`, **migration 094**). Abrir um
-  backup: `node scripts/decrypt-backup.mjs <arquivo> "<chave>"`. Fica **desligada** até
-  existir a env `BACKUP_ENCRYPTION_KEY` na Vercel. Estado em `system.backup`; o vigia avisa
+  backup: `node scripts/decrypt-backup.mjs <arquivo> "<chave>"`. **Ligada em 27/11** (env
+  `BACKUP_ENCRYPTION_KEY` na Vercel; a chave está com o Ramon — sem ela ninguém abre). 1ª cópia
+  baixada e aberta com sucesso (64 tabelas). **Migration 094 — já rodada.** Estado em `system.backup`; o vigia avisa
   se passar 2 dias sem cópia do banco.
 - **Achado do teste diário:** a **migration 090 (desconto no estimate) nunca tinha sido
-  rodada** — aplicar desconto dava erro de coluna.
+  rodada** — aplicar desconto dava erro de coluna. **Aplicada em 27/11.**
 
 ---
 
