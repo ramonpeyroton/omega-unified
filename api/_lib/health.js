@@ -127,7 +127,7 @@ async function recipients() {
   return [...out];
 }
 
-async function sendSms(body) {
+export async function sendSms(body) {
   const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
   const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
   const from = (process.env.TWILIO_PHONE_NUMBER || '').trim();

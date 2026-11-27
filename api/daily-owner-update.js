@@ -20,6 +20,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { runTeamAlerts, groupWatchDirectory, groupWatchReport } from './_lib/teamAlerts.js';
 import { runPurchaseReminders } from './_lib/purchaseLists.js';
 import { checkHealth, recordTick, runWatchdog } from './_lib/health.js';
+import { runSelfTest, runDailySelfTest } from './_lib/selfTest.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -196,9 +197,11 @@ export default async function handler(req, res) {
     let watchdog = null;
     try { await recordTick(); watchdog = await runWatchdog(); }
     catch (e) { watchdog = { status: 'error', error: e?.message }; }
+    // Daily self-test (_lib/selfTest.js): first tick after 6am NY.
+    const selftest = await runDailySelfTest();
     try {
       const team = await runTeamAlerts();
-      return json(res, 200, { ok: true, team, purchase, watchdog });
+      return json(res, 200, { ok: true, team, purchase, watchdog, selftest });
     } catch (err) {
       console.error('[team-alerts] failed', err?.message || err);
       return json(res, 200, { ok: false, error: err?.message || 'team alerts failed', watchdog });
@@ -208,6 +211,14 @@ export default async function handler(req, res) {
   // ── task=health: "is the app alive?" for outside monitors. 200 = database,
   // file storage and the alerts clock are fine; 503 = something is down.
   // Open on purpose (no data in the answer, only true/false per part).
+  // ── task=selftest: run the daily self-test now (site, functions, schema,
+  // database and file round-trips). Open: the answer names the failing
+  // checks, never data.
+  if (task === 'selftest') {
+    const r = await runSelfTest();
+    return json(res, r.ok ? 200 : 503, { ok: r.ok, ms: r.ms, failures: r.failures });
+  }
+
   if (task === 'health') {
     try {
       const h = await checkHealth();
