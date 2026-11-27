@@ -610,8 +610,24 @@ iniciar o próximo. Sem trabalho não-commitado entre sprints.
   no GitHub (`gh auth refresh -s workflow`). Até lá o workflow antigo segue chamando
   `?task=reminders` (inofensivo).
 - Supabase: a org original já está no **Pro** (backup diário). **Max rows ainda 1000.**
-- Próximos do plano: cópia semanal própria (banco + arquivos), robô diário de teste,
-  trava de build/testes antes de publicar.
+- **Trava antes de publicar:** `npm run build` = `vitest run && vite build` (a Vercel usa
+  esse comando — `buildCommand` no `vercel.json`). Teste falhou → não publica. Testes em
+  `tests/` (estimate/desconto, parcelas, change orders, cores do Follow Up, plano de fases,
+  filtro de ack do vigia). **Ao mudar uma regra de conta, atualizar o teste junto.**
+- **Teste diário automático** (`api/_lib/selfTest.js`): primeiro tick depois das 6h NY, ou
+  `?task=selftest`. Confere site + bundle, as 11 funções, as colunas que as telas leem
+  (`SCHEMA` — pega "migration não aplicada"), ida e volta no banco e nos arquivos. Falha =
+  SMS; resultado em `app_settings` → `system.selftest`. **Tela nova que lê coluna nova →
+  acrescentar no `SCHEMA`.** Não clica em telas (sem navegador/login).
+- **Cópia própria fora do Supabase** (`api/_lib/backup.js`, roda no tick): banco 1x por dia
+  (JSON de todas as tabelas, gzip, **criptografado** AES-256-GCM) em
+  `backups/db/<dia>.json.gz.enc` no R2, 30 dias; arquivos novos copiados em lotes para
+  `backups/files/<bucket>/…` (lista via `backup_list_files()`, **migration 094**). Abrir um
+  backup: `node scripts/decrypt-backup.mjs <arquivo> "<chave>"`. Fica **desligada** até
+  existir a env `BACKUP_ENCRYPTION_KEY` na Vercel. Estado em `system.backup`; o vigia avisa
+  se passar 2 dias sem cópia do banco.
+- **Achado do teste diário:** a **migration 090 (desconto no estimate) nunca tinha sido
+  rodada** — aplicar desconto dava erro de coluna.
 
 ---
 

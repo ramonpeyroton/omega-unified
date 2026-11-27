@@ -20,6 +20,7 @@
 // this public repo.
 
 import { supabase } from './supabase.js';
+import { backupConfigured, backupStatus, BACKUP_STALE_MS } from './backup.js';
 
 const TICK_KEY = 'system.last_tick';
 const STATE_KEY = 'system.health_state';
@@ -31,6 +32,7 @@ const ERROR_ALERT_GAP_MS = 3 * 3_600_000;
 const LABEL = {
   db: 'database', storage: 'file storage (photos/PDFs)', clock: 'automatic alerts clock',
   email: 'e-mail sending (Resend)', sms: 'SMS / WhatsApp (Twilio)',
+  backup: 'off-site backup (no database copy in 2 days)',
 };
 
 async function timed(fn) {
@@ -159,7 +161,13 @@ export async function runWatchdog(nowMs = Date.now()) {
   try {
     const health = await checkHealth({ deep: true, nowMs });
     // The tick that is running IS the clock — don't judge it here.
-    const failing = Object.entries(health.checks).filter(([k, ok]) => !ok && k !== 'clock').map(([k]) => k).sort();
+    const failing = Object.entries(health.checks).filter(([k, ok]) => !ok && k !== 'clock').map(([k]) => k);
+    // Off-site backup went quiet (only once it has been set up and has run).
+    if (backupConfigured()) {
+      const b = await backupStatus();
+      if (b.db_at && nowMs - Date.parse(b.db_at) > BACKUP_STALE_MS) failing.push('backup');
+    }
+    failing.sort();
     let state = {};
     try { state = JSON.parse((await getSetting(STATE_KEY))?.value || '{}') || {}; } catch { state = {}; }
     const sig = failing.join(',');

@@ -21,6 +21,7 @@ import { runTeamAlerts, groupWatchDirectory, groupWatchReport } from './_lib/tea
 import { runPurchaseReminders } from './_lib/purchaseLists.js';
 import { checkHealth, recordTick, runWatchdog } from './_lib/health.js';
 import { runSelfTest, runDailySelfTest } from './_lib/selfTest.js';
+import { runBackup } from './_lib/backup.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -199,9 +200,11 @@ export default async function handler(req, res) {
     catch (e) { watchdog = { status: 'error', error: e?.message }; }
     // Daily self-test (_lib/selfTest.js): first tick after 6am NY.
     const selftest = await runDailySelfTest();
+    // Off-site backup (_lib/backup.js): database once a day, new files every tick.
+    const backup = await runBackup();
     try {
       const team = await runTeamAlerts();
-      return json(res, 200, { ok: true, team, purchase, watchdog, selftest });
+      return json(res, 200, { ok: true, team, purchase, watchdog, selftest, backup });
     } catch (err) {
       console.error('[team-alerts] failed', err?.message || err);
       return json(res, 200, { ok: false, error: err?.message || 'team alerts failed', watchdog });
