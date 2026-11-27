@@ -590,6 +590,31 @@ iniciar o próximo. Sem trabalho não-commitado entre sprints.
 
 ## Última atualização
 
+**2026-11-27 (Monitoramento: relógio confiável, vigia de saúde, registro de erros)** — Ramon + Claude (Fable 5.2).
+
+- **Relógio dos avisos = Supabase `pg_cron`** (job `omega-tick`, a cada 10 min, chama
+  `?task=reminders` via `pg_net`; **migration 093 — já rodada**). O agendador do GitHub
+  ("a cada 15 min") rodava só ~4x por dia: avisos em lote e "visita em 2h" quase nunca saía.
+- **`?task=health`** em `api/daily-owner-update.js` (aberto, só true/false): banco, arquivos e
+  relógio (`app_settings` → `system.last_tick`, velho > 45 min = falha). 200 ok / 503 falha.
+- **Vigia** (`api/_lib/health.js` → `runWatchdog`, roda em todo tick): checa também Resend e
+  Twilio; **SMS** pro Ramon (users + env opcional `HEALTH_ALERT_SMS_TO`) quando algo falha
+  2 ticks seguidos, quando volta, e quando há ≥5 erros de tela em 30 min (máx. 1 a cada 3h).
+  Estado em `app_settings` → `system.health_state`.
+- **Erros de tela:** `ErrorBoundary` (`src/components/`) em volta do App — tela amigável no
+  lugar da tela branca — + `src/shared/lib/errorReporter.js` (erros não tratados) gravam em
+  **`client_errors`** (quem, tela, mensagem, stack; browser só insere; limpa após 90 dias).
+  Ver os últimos: `select * from client_errors order by created_at desc`.
+- **Pendente:** `.github/workflows/push-cron.yml` novo (vira o vigia de FORA: chama
+  `?task=health` e falha/avisa por e-mail) está só local — o push exige o escopo `workflow`
+  no GitHub (`gh auth refresh -s workflow`). Até lá o workflow antigo segue chamando
+  `?task=reminders` (inofensivo).
+- Supabase: a org original já está no **Pro** (backup diário). **Max rows ainda 1000.**
+- Próximos do plano: cópia semanal própria (banco + arquivos), robô diário de teste,
+  trava de build/testes antes de publicar.
+
+---
+
 **2026-10-29 (Follow Up do vendedor + importação das planilhas antigas)** — Ramon + Claude (Opus 5.5).
 
 - **Follow Up** (pedido do Attila): nova categoria `follow_up` no calendário
