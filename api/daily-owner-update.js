@@ -2,8 +2,9 @@
 // 12-function Hobby limit):
 //   task=send       web push to specific users (Daily Log @mentions)
 //   task=login      record a login session
-//   task=reminders  every 15 min (GitHub Actions): team WhatsApp alerts
-//                   (_lib/teamAlerts.js)
+//   task=reminders  every 10 min (Supabase pg_cron, migration 093): team
+//                   WhatsApp alerts (_lib/teamAlerts.js) + watchdog
+//   task=health     is the app alive? (outside monitors; _lib/health.js)
 //   (no task)       daily Vercel cron at 12:00 UTC: Gmail invoice poll
 //
 // 2026-10-12 (Ramon): every older automatic notification — the 5pm SMS
@@ -18,6 +19,7 @@ import { requireSecret } from './_lib/requireSecret.js';
 import { timingSafeEqual } from 'node:crypto';
 import { runTeamAlerts, groupWatchDirectory, groupWatchReport } from './_lib/teamAlerts.js';
 import { runPurchaseReminders } from './_lib/purchaseLists.js';
+import { checkHealth, recordTick, runWatchdog } from './_lib/health.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -189,12 +191,29 @@ export default async function handler(req, res) {
     let purchase = null;
     try { purchase = await runPurchaseReminders(); }
     catch (e) { purchase = { status: 'error', error: e?.message }; }
+    // Heartbeat + watchdog (_lib/health.js): texts when the database, file
+    // storage, e-mail or SMS stop answering, or users hit a burst of errors.
+    let watchdog = null;
+    try { await recordTick(); watchdog = await runWatchdog(); }
+    catch (e) { watchdog = { status: 'error', error: e?.message }; }
     try {
       const team = await runTeamAlerts();
-      return json(res, 200, { ok: true, team, purchase });
+      return json(res, 200, { ok: true, team, purchase, watchdog });
     } catch (err) {
       console.error('[team-alerts] failed', err?.message || err);
-      return json(res, 200, { ok: false, error: err?.message || 'team alerts failed' });
+      return json(res, 200, { ok: false, error: err?.message || 'team alerts failed', watchdog });
+    }
+  }
+
+  // ── task=health: "is the app alive?" for outside monitors. 200 = database,
+  // file storage and the alerts clock are fine; 503 = something is down.
+  // Open on purpose (no data in the answer, only true/false per part).
+  if (task === 'health') {
+    try {
+      const h = await checkHealth();
+      return json(res, h.ok ? 200 : 503, { ok: h.ok, checks: h.checks });
+    } catch (e) {
+      return json(res, 503, { ok: false, error: 'health check failed' });
     }
   }
 
