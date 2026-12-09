@@ -9,12 +9,13 @@ import Toast from './Toast';
 import StatusBadge from './StatusBadge';
 import ContractTemplate, { buildContractDocFromDom } from './Contract/ContractTemplate';
 import InvoiceTemplate from './Contract/InvoiceTemplate';
-import { ensureMilestonesForContract, ensureMilestonesForEstimate, markMilestoneReceived, effectiveStatus, sendPaymentReceipt, localDayISO, billEstimateDirect } from '../lib/finance';
+import { ensureMilestonesForContract, ensureMilestonesForEstimate, ensureMilestonesForChangeOrder, markMilestoneReceived, effectiveStatus, sendPaymentReceipt, localDayISO, billEstimateDirect } from '../lib/finance';
 import { priceMode, sectionMode, sectionPrice, estimateDiscount } from '../lib/estimatePricing';
 import { logAudit } from '../lib/audit';
 import { apiFetch } from '../lib/apiFetch.js';
 import { notify } from '../lib/notifications';
 import { clientEmailsText } from '../lib/clientEmails';
+import { coItems, coPriceMode, coNumberLabel, coKind } from '../lib/changeOrders';
 
 // Build-time flag toggling the DocuSign send button. We deliberately
 // use VITE_DOCUSIGN_ENABLED (string '1') so Ramon can flip it on a
@@ -253,7 +254,10 @@ function permsFor(role) {
   }
 }
 
-function Stepper({ current }) {
+// skipContract: Step 5 of a job billed without a contract in the app — the
+// contract steps (3–4) show as skipped, not done.
+function Stepper({ current, skipContract = false }) {
+  const skipped = (id) => skipContract && (id === 3 || id === 4);
   return (
     <>
       {/* Mobile stepper — compact progress bar */}
@@ -285,13 +289,15 @@ function Stepper({ current }) {
         {STEPS.map((s, i) => (
           <div key={s.id} className="flex-1 flex items-center gap-2">
             <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold border-2 ${
+              skipped(s.id) ? 'bg-gray-100 text-omega-stone border-gray-300' :
               current > s.id ? 'bg-omega-success text-white border-omega-success' :
               current === s.id ? 'bg-omega-orange text-white border-omega-orange' :
               'bg-white text-omega-stone border-gray-300'
             }`}>
-              {current > s.id ? <Check className="w-4 h-4" /> : s.id}
+              {skipped(s.id) ? '—' : current > s.id ? <Check className="w-4 h-4" /> : s.id}
             </div>
-            <p className={`text-xs font-semibold whitespace-nowrap ${current === s.id ? 'text-omega-charcoal' : 'text-omega-stone'}`}>{s.label}</p>
+            <p className={`text-xs font-semibold whitespace-nowrap ${current === s.id ? 'text-omega-charcoal' : 'text-omega-stone'} ${skipped(s.id) ? 'line-through' : ''}`}
+              title={skipped(s.id) ? 'Skipped — no contract in the app' : undefined}>{s.label}</p>
             {i < STEPS.length - 1 && <div className={`flex-1 h-0.5 ${current > s.id ? 'bg-omega-success' : 'bg-gray-200'}`} />}
           </div>
         ))}
@@ -342,6 +348,10 @@ export default function EstimateFlow({ job, user, onBack }) {
   // offers to bill them here (e.g. a second estimate signed after the
   // contract, like Brissat's OM-2127).
   const [unbilledEstimates, setUnbilledEstimates] = useState([]);
+  // Signed change orders / Survey & Plans agreements of the job — their
+  // installments are invoiced in Step 5 too: [{ co, milestones }].
+  const [signedCos, setSignedCos] = useState([]);
+  const [coBlocks, setCoBlocks] = useState([]);
   const [loadingMilestones, setLoadingMilestones] = useState(false);
   const [sendingMilestoneId, setSendingMilestoneId] = useState(null);
   const [confirmResendId, setConfirmResendId] = useState(null);
@@ -380,6 +390,11 @@ export default function EstimateFlow({ job, user, onBack }) {
       const directList = list.filter((e) => isApproved(e) && e.bill_direct);
       setApprovedEstimates(approved);
       setDirectEstimates(directList);
+      const { data: coRows } = await supabase
+        .from('change_orders').select('*').eq('job_id', job.id).eq('status', 'signed')
+        .order('created_at', { ascending: true });
+      const cos = coRows || [];
+      setSignedCos(cos);
 
       // ─── 2. Load the existing contract (if any) ─────────────────
       const { data: rawCtr } = await supabase
@@ -471,18 +486,29 @@ export default function EstimateFlow({ job, user, onBack }) {
       // draft contract   → step 3 (Generate Contract)
       // approved estimate → step 2 (Select Estimates) — skips Step 1
       // anything else    → step 1 (Review Estimate)
+      // No contract in the app, nothing left to put in one, but estimates
+      // billed without a contract (contract closed outside the app, e.g.
+      // Jim Parisi) → straight to step 5 with only their installments.
+      // Nothing is created or sent here: the contract steps are skipped.
+      const noContractBilling = !ctr && approved.length === 0 && (directList.length > 0 || cos.length > 0);
       if (ctr?.signed_at) setStep(5);
       else if (ctr?.status === 'sent' || ctr?.docusign_envelope_id) setStep(4);
       else if (ctr) setStep(3);
+      else if (noContractBilling) setStep(5);
       else if (est?.approved_at || est?.signed_at || est?.status === 'approved' || est?.status === 'signed') setStep(2);
       else setStep(1);
 
       // Step 5 prep — milestones + company info, only if signed. Plus the
-      // estimates billed without a contract, and the approved ones that
-      // ended up in no contract at all (offered for billing here).
-      if (ctr?.signed_at) {
+      // estimates billed without a contract, the signed change orders, and
+      // the approved estimates that ended up in no contract at all
+      // (offered for billing here).
+      if (noContractBilling) {
+        setMilestones([]);
+        await loadInvoiceBlocks(directList, cos);
+        setUnbilledEstimates([]);
+      } else if (ctr?.signed_at) {
         await loadMilestonesAndCompany(ctr);
-        await loadDirectBlocks(directList);
+        await loadInvoiceBlocks(directList, cos);
         const { data: allCtrs } = await supabase
           .from('contracts').select('estimate_id, estimate_ids').eq('job_id', job.id)
           .or('status.is.null,status.neq.void');
@@ -494,6 +520,7 @@ export default function EstimateFlow({ job, user, onBack }) {
         setUnbilledEstimates(approved.filter((e) => !inContract.has(e.id)));
       } else {
         setDirectBlocks([]);
+        setCoBlocks([]);
         setUnbilledEstimates([]);
       }
 
@@ -566,21 +593,59 @@ export default function EstimateFlow({ job, user, onBack }) {
     return blocks;
   }
 
-  async function refreshMilestones() {
-    if (!contract?.id) return;
+  // Installments of the signed change orders / Survey & Plans agreements,
+  // one block each. Same idempotent materialization as Finance.
+  async function loadCoBlocks(coList) {
+    const list = coList || [];
+    if (!list.length) { setCoBlocks([]); return []; }
+    await Promise.all(list.map((c) => ensureMilestonesForChangeOrder(c).catch(() => null)));
     const { data } = await supabase
-      .from('payment_milestones')
-      .select('*')
-      .eq('contract_id', contract.id)
+      .from('payment_milestones').select('*')
+      .in('change_order_id', list.map((c) => c.id))
       .order('order_idx', { ascending: true });
-    const contractRows = data || [];
-    setMilestones(contractRows);
+    const blocks = list.map((c) => ({ co: c, milestones: (data || []).filter((m) => m.change_order_id === c.id) }));
+    setCoBlocks(blocks);
+    return blocks;
+  }
+
+  // Everything Step 5 invoices besides the contract (+ the company info the
+  // invoice PDF needs, also when there is no contract). Read-only on the
+  // client side: loading never sends anything.
+  async function loadInvoiceBlocks(directList, coList) {
+    const [{ data: comp }] = await Promise.all([
+      supabase.from('company_settings').select('*').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
+      loadDirectBlocks(directList),
+      loadCoBlocks(coList),
+    ]);
+    setCompanySettings(comp || null);
+  }
+
+  // Step 2 → Step 5 for the estimates billed without a contract (the
+  // picker still has estimates waiting for a contract).
+  async function openDirectInvoices() {
+    setStep(5);
+    setLoadingMilestones(true);
+    try { await loadInvoiceBlocks(directEstimates, signedCos); } finally { setLoadingMilestones(false); }
+  }
+
+  async function refreshMilestones() {
+    let contractRows = [];
+    if (contract?.id) {
+      const { data } = await supabase
+        .from('payment_milestones')
+        .select('*')
+        .eq('contract_id', contract.id)
+        .order('order_idx', { ascending: true });
+      contractRows = data || [];
+      setMilestones(contractRows);
+    }
     const blocks = await loadDirectBlocks(directBlocks.map((b) => b.estimate));
-    const next = [...contractRows, ...blocks.flatMap((b) => b.milestones)];
+    const cos = await loadCoBlocks(coBlocks.map((b) => b.co));
+    const next = [...contractRows, ...blocks.flatMap((b) => b.milestones), ...cos.flatMap((b) => b.milestones)];
     // If everything has been received (contract + estimates billed without
-    // a contract) → flag the job as completed and notify the team.
-    // Idempotent on `pipeline_status` so a Brenda mistake-then-undo
-    // doesn't spam.
+    // a contract + change orders) → flag the job as completed and notify
+    // the team (internal only). Idempotent on `pipeline_status` so a
+    // Brenda mistake-then-undo doesn't spam.
     const allPaid = next.length > 0 && next.every((m) => m.status === 'paid');
     if (allPaid && job.pipeline_status !== 'completed') {
       try {
@@ -603,6 +668,7 @@ export default function EstimateFlow({ job, user, onBack }) {
       const patch = (m) => (m.id === milestoneId ? { ...m, due_date: due_date || null } : m);
       setMilestones((prev) => prev.map(patch));
       setDirectBlocks((prev) => prev.map((b) => ({ ...b, milestones: b.milestones.map(patch) })));
+      setCoBlocks((prev) => prev.map((b) => ({ ...b, milestones: b.milestones.map(patch) })));
     } catch (err) {
       setToast({ type: 'error', message: err.message || 'Could not save due date' });
     }
@@ -1211,7 +1277,7 @@ export default function EstimateFlow({ job, user, onBack }) {
       </header>
 
       <div className="p-4 md:p-8 space-y-4 md:space-y-6">
-        <Stepper current={step} />
+        <Stepper current={step} skipContract={step === 5 && !contract?.signed_at} />
 
         {/* STEP 1 */}
         {step === 1 && (
@@ -1373,6 +1439,7 @@ export default function EstimateFlow({ job, user, onBack }) {
             approvedEstimates={approvedEstimates}
             directEstimates={directEstimates}
             onBillDirect={handleBillDirect}
+            onOpenInvoices={(directEstimates.length || signedCos.length) ? openDirectInvoices : null}
             pickedEstimateIds={pickedEstimateIds}
             planSourceEstimateId={planSourceEstimateId}
             onTogglePick={(id, checked) => {
@@ -1616,35 +1683,64 @@ export default function EstimateFlow({ job, user, onBack }) {
         )}
 
         {/* STEP 5 — Invoice & Deposit */}
-        {step === 5 && (
+        {step === 5 && (() => {
+          const rowHandlers = {
+            perms,
+            sendingMilestoneId,
+            confirmResendId,
+            onConfirmResendChange: setConfirmResendId,
+            onSend: handleSendMilestoneInvoice,
+            onMarkReceived: handleMarkMilestoneReceived,
+            onUpdateDueDate: updateMilestoneDueDate,
+          };
+          const extraOpen = [...directBlocks, ...coBlocks].some((b) => b.milestones.some((m) => m.status !== 'paid'));
+          return (
           <>
-            <Step5Invoices
-              contract={contract}
-              job={job}
-              user={user}
-              perms={perms}
-              milestones={milestones}
-              otherOpen={directBlocks.some((b) => b.milestones.some((m) => m.status !== 'paid'))}
-              loading={loadingMilestones}
-              sendingMilestoneId={sendingMilestoneId}
-              confirmResendId={confirmResendId}
-              onConfirmResendChange={setConfirmResendId}
-              onSend={handleSendMilestoneInvoice}
-              onMarkReceived={handleMarkMilestoneReceived}
-              onUpdateDueDate={updateMilestoneDueDate}
-            />
-            {directBlocks.map((b) => (
-              <DirectEstimateInvoices
-                key={b.estimate.id}
-                estimate={b.estimate}
-                milestones={b.milestones}
+            {contract?.signed_at ? (
+              <Step5Invoices
+                contract={contract}
+                job={job}
+                user={user}
+                milestones={milestones}
+                otherOpen={extraOpen}
+                loading={loadingMilestones}
+                {...rowHandlers}
+              />
+            ) : (
+              <NoContractInvoicesHeader
+                loading={loadingMilestones}
+                blocks={[...directBlocks, ...coBlocks]}
                 perms={perms}
-                sendingMilestoneId={sendingMilestoneId}
-                confirmResendId={confirmResendId}
-                onConfirmResendChange={setConfirmResendId}
-                onSend={handleSendMilestoneInvoice}
-                onMarkReceived={handleMarkMilestoneReceived}
-                onUpdateDueDate={updateMilestoneDueDate}
+                onBackToContract={approvedEstimates.length > 0 ? () => setStep(2) : null}
+              />
+            )}
+            {directBlocks.map((b) => {
+              const approvedOn = b.estimate.signed_date || b.estimate.signed_at || b.estimate.approved_at;
+              return (
+                <SourceInvoices
+                  key={b.estimate.id}
+                  tag={b.estimate.estimate_number ? `OM-${b.estimate.estimate_number}` : 'Estimate'}
+                  subtitle="Approved estimate · billed without a contract"
+                  totalLabel="Estimate Total"
+                  total={b.estimate.total_amount}
+                  dateLabel="Approved"
+                  date={approvedOn}
+                  milestones={b.milestones}
+                  {...rowHandlers}
+                />
+              );
+            })}
+            {coBlocks.map((b) => (
+              <SourceInvoices
+                key={b.co.id}
+                tag={coNumberLabel(b.co)}
+                subtitle={`${coKind(b.co) === 'plans' ? 'Survey & Plans agreement' : 'Signed change order'}${b.co.title || b.co.description ? ` · ${b.co.title || b.co.description}` : ''}`}
+                totalLabel={coKind(b.co) === 'plans' ? 'Agreement Total' : 'Change Order Total'}
+                total={b.co.amount}
+                dateLabel="Signed"
+                date={b.co.signed_date || b.co.signed_at}
+                milestones={b.milestones}
+                {...rowHandlers}
               />
             ))}
             <UnbilledEstimates
@@ -1653,7 +1749,7 @@ export default function EstimateFlow({ job, user, onBack }) {
               saving={saving}
               onBill={handleBillDirect}
             />
-            {perms.canSendContract && (
+            {perms.canSendContract && contract?.signed_at && (
               <div className="mt-4 flex justify-center">
                 <button
                   onClick={startNewContract}
@@ -1666,7 +1762,8 @@ export default function EstimateFlow({ job, user, onBack }) {
               </div>
             )}
           </>
-        )}
+          );
+        })()}
       </div>
 
       {/* Off-screen InvoiceTemplate — html2pdf renders this DOM. */}
@@ -1675,23 +1772,27 @@ export default function EstimateFlow({ job, user, onBack }) {
         style={{ position: 'fixed', left: -10000, top: 0, opacity: 0, pointerEvents: 'none' }}
       >
         {pendingInvoiceMilestone && (() => {
-          // An installment of an estimate billed without a contract is
-          // invoiced against THAT estimate (its scope, its total, its own
-          // installments) — not the contract.
-          const block = pendingInvoiceMilestone.estimate_id
-            ? directBlocks.find((b) => b.estimate.id === pendingInvoiceMilestone.estimate_id)
-            : null;
-          const rows = block ? block.milestones : milestones;
+          // An installment of an estimate billed without a contract, or of
+          // a change order, is invoiced against THAT document (its scope,
+          // its total, its own installments) — not the contract.
+          const m = pendingInvoiceMilestone;
+          const dBlock = m.estimate_id ? directBlocks.find((b) => b.estimate.id === m.estimate_id) : null;
+          const cBlock = m.change_order_id ? coBlocks.find((b) => b.co.id === m.change_order_id) : null;
+          const rows = dBlock ? dBlock.milestones : cBlock ? cBlock.milestones : milestones;
+          const docEstimate = dBlock ? dBlock.estimate : cBlock ? coAsEstimate(cBlock.co) : estimate;
+          const totalLabel = dBlock ? 'Estimate total'
+            : cBlock ? (coKind(cBlock.co) === 'plans' ? 'Agreement total' : 'Change order total')
+            : 'Contract total';
           return (
             <InvoiceTemplate
               ref={invoiceRef}
               job={job}
-              estimate={block ? block.estimate : estimate}
-              contract={block ? null : contract}
-              totalLabel={block ? 'Estimate total' : 'Contract total'}
+              estimate={docEstimate}
+              contract={dBlock || cBlock ? null : contract}
+              totalLabel={totalLabel}
               company={companySettings}
               milestone={pendingInvoiceMilestone}
-              installmentNumber={(rows.findIndex((m) => m.id === pendingInvoiceMilestone.id) + 1) || 1}
+              installmentNumber={(rows.findIndex((r) => r.id === m.id) + 1) || 1}
               milestones={rows}
               totalInstallments={rows.length || 1}
             />
@@ -1826,6 +1927,7 @@ function EstimatePicker({
   approvedEstimates,
   directEstimates = [],
   onBillDirect,
+  onOpenInvoices = null,
   pickedEstimateIds,
   planSourceEstimateId,
   onTogglePick,
@@ -1852,7 +1954,7 @@ function EstimatePicker({
             ? 'No estimates left for a contract — the approved ones below are billed without a contract.'
             : 'No approved estimates yet for this job. Once the customer signs an estimate the contract flow will pick up automatically here.'}
         </p>
-        <DirectEstimatesList estimates={directEstimates} />
+        <DirectEstimatesList estimates={directEstimates} onOpenInvoices={onOpenInvoices} />
         <button
           onClick={onBack}
           className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-gray-200 hover:border-omega-orange text-sm font-semibold text-omega-charcoal"
@@ -1931,7 +2033,7 @@ function EstimatePicker({
         })}
       </ul>
 
-      <DirectEstimatesList estimates={directEstimates} />
+      <DirectEstimatesList estimates={directEstimates} onOpenInvoices={onOpenInvoices} />
 
       {/* Plan-source picker — only shown when picked plans diverge */}
       {plansDiffer && (
@@ -2000,7 +2102,7 @@ function EstimatePicker({
 
 // Approved estimates billed without a contract (bill_direct) — shown so the
 // seller knows where they went; they're collected in Finance → Clients.
-function DirectEstimatesList({ estimates }) {
+function DirectEstimatesList({ estimates, onOpenInvoices = null }) {
   if (!estimates?.length) return null;
   return (
     <div className="mt-5 text-left rounded-xl border border-amber-200 bg-amber-50/60 p-4">
@@ -2014,6 +2116,15 @@ function DirectEstimatesList({ estimates }) {
           </li>
         ))}
       </ul>
+      {onOpenInvoices && (
+        <button
+          type="button"
+          onClick={onOpenInvoices}
+          className="mt-3 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-omega-orange hover:bg-omega-dark text-white text-xs font-semibold"
+        >
+          <Send className="w-3.5 h-3.5" /> Open invoices for these
+        </button>
+      )}
     </div>
   );
 }
@@ -2459,6 +2570,9 @@ function MilestoneList({
   const rowProps = (m, idx) => ({
     key: m.id,
     index: idx + 1,
+    // "Deposit" tag only when there is a plan — a single installment (a
+    // change order due on signing) is not a deposit.
+    isDeposit: milestones.length > 1 && idx === 0,
     milestone: m,
     perms,
     isSending: sendingMilestoneId === m.id,
@@ -2497,23 +2611,87 @@ function MilestoneList({
   );
 }
 
-// One approved estimate billed WITHOUT a contract (estimates.bill_direct):
-// its own installments, invoiced and marked received like the contract's.
-function DirectEstimateInvoices({
-  estimate, milestones, perms,
+// A signed change order / Survey & Plans agreement read as an estimate, so
+// the invoice PDF lists its items like any scope of work.
+function coAsEstimate(co) {
+  const items = coItems(co).map((it, idx) => ({
+    id: `${co.id}-${idx}`,
+    description: it.title || '',
+    scope: it.details || '',
+    price: Number(it.price) || 0,
+  }));
+  return {
+    id: co.id,
+    total_amount: Number(co.amount) || 0,
+    display_mode: coPriceMode(co) === 'single' ? 'single' : 'breakdown',
+    sections: [{ id: co.id, title: coNumberLabel(co), items }],
+  };
+}
+
+// Step 5 header when the job has no contract in the app (contract closed
+// outside it): the contract steps are skipped and only the installments
+// below are invoiced — nothing goes to the client until Send is clicked.
+function NoContractInvoicesHeader({ loading, blocks, perms, onBackToContract }) {
+  const rows = blocks.flatMap((b) => b.milestones);
+  const sentCount = rows.filter((m) => !!m.invoice_sent_at).length;
+  const paidCount = rows.filter((m) => m.status === 'paid').length;
+  return (
+    <section className="bg-white rounded-xl border border-gray-200 p-4 md:p-6">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <h2 className="text-lg font-bold text-omega-charcoal">Invoice &amp; Deposit</h2>
+        {rows.length > 0 && (
+          <p className="text-xs text-omega-stone">
+            {sentCount} of {rows.length} sent · {paidCount} of {rows.length} received
+          </p>
+        )}
+      </div>
+      <div className="mt-3 flex items-start gap-2 p-3 rounded-lg bg-blue-50 border border-blue-200">
+        <Info className="w-4 h-4 text-blue-700 mt-0.5 flex-shrink-0" />
+        <p className="text-sm text-blue-900">
+          No contract in the app — this job is billed directly. The contract steps are skipped and
+          <strong> nothing is sent to the client</strong> unless you click <strong>Send</strong> on an installment.
+        </p>
+      </div>
+      {!perms.canSendInvoice && (
+        <div className="mt-3 flex items-start gap-2 p-3 rounded-lg bg-blue-50 border border-blue-200">
+          <Info className="w-4 h-4 text-blue-700 mt-0.5" />
+          <p className="text-sm text-blue-900">Invoices are sent by the Operations team.</p>
+        </div>
+      )}
+      {loading && !rows.length && <p className="text-sm text-omega-stone pt-6 text-center">Loading installments…</p>}
+      {!loading && !blocks.length && (
+        <p className="text-sm text-omega-warning pt-6 text-center">No installments to invoice yet.</p>
+      )}
+      {onBackToContract && (
+        <button
+          onClick={onBackToContract}
+          className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-omega-stone hover:text-omega-orange"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Select Estimates
+        </button>
+      )}
+    </section>
+  );
+}
+
+// One billable document besides the contract — an approved estimate billed
+// WITHOUT a contract (estimates.bill_direct) or a signed change order /
+// Survey & Plans agreement: its own installments, invoiced and marked
+// received like the contract's.
+function SourceInvoices({
+  tag, subtitle, totalLabel, total, dateLabel, date, milestones, perms,
   sendingMilestoneId, confirmResendId, onConfirmResendChange,
   onSend, onMarkReceived, onUpdateDueDate,
 }) {
-  const tag = estimate.estimate_number ? `OM-${estimate.estimate_number}` : 'Estimate';
   const sentCount = milestones.filter((m) => !!m.invoice_sent_at).length;
   const paidCount = milestones.filter((m) => m.status === 'paid').length;
-  const approvedOn = estimate.signed_date || estimate.signed_at || estimate.approved_at;
+  const approvedOn = date;
   return (
     <section className="mt-4 bg-white rounded-xl border border-gray-200 p-4 md:p-6">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-lg font-bold text-omega-charcoal">{tag}</h2>
-          <p className="text-xs text-omega-stone">Approved estimate · billed without a contract</p>
+          <p className="text-xs text-omega-stone">{subtitle}</p>
         </div>
         {milestones.length > 0 && (
           <p className="text-xs text-omega-stone">
@@ -2524,11 +2702,11 @@ function DirectEstimateInvoices({
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <div className="p-4 rounded-lg bg-omega-cloud">
-          <p className="text-xs text-omega-stone uppercase font-semibold">Estimate Total</p>
-          <p className="text-lg font-bold text-omega-charcoal mt-1">${Number(estimate.total_amount || 0).toLocaleString()}</p>
+          <p className="text-xs text-omega-stone uppercase font-semibold">{totalLabel}</p>
+          <p className="text-lg font-bold text-omega-charcoal mt-1">${Number(total || 0).toLocaleString()}</p>
         </div>
         <div className="p-4 rounded-lg bg-omega-cloud">
-          <p className="text-xs text-omega-stone uppercase font-semibold">Approved</p>
+          <p className="text-xs text-omega-stone uppercase font-semibold">{dateLabel}</p>
           <p className="text-lg font-bold text-omega-charcoal mt-1">
             {approvedOn ? new Date(String(approvedOn).length === 10 ? `${approvedOn}T12:00:00` : approvedOn).toLocaleDateString() : '—'}
           </p>
@@ -2603,11 +2781,11 @@ function UnbilledEstimates({ estimates, perms, saving, onBill }) {
 }
 
 function MilestoneRow({
-  index, milestone, perms, isSending, isConfirmingResend,
+  index, milestone, perms, isSending, isConfirmingResend, isDeposit,
   onConfirmResendChange, onSend, onMarkReceived, onUpdateDueDate,
 }) {
   const status = effectiveStatus(milestone);
-  const isFirst = index === 1;
+  const isFirst = isDeposit ?? index === 1;
   const sentAt = milestone.invoice_sent_at ? new Date(milestone.invoice_sent_at) : null;
   const remaining = Number(milestone.due_amount || 0) - Number(milestone.received_amount || 0);
   const isPaid = milestone.status === 'paid';
@@ -2731,11 +2909,11 @@ function MilestoneRow({
 
 // Mobile card view for a single milestone (used in Step 5 on small screens).
 function MilestoneCard({
-  index, milestone, perms, isSending, isConfirmingResend,
+  index, milestone, perms, isSending, isConfirmingResend, isDeposit,
   onConfirmResendChange, onSend, onMarkReceived, onUpdateDueDate,
 }) {
   const status = effectiveStatus(milestone);
-  const isFirst = index === 1;
+  const isFirst = isDeposit ?? index === 1;
   const sentAt = milestone.invoice_sent_at ? new Date(milestone.invoice_sent_at) : null;
   const remaining = Number(milestone.due_amount || 0) - Number(milestone.received_amount || 0);
   const isPaid = milestone.status === 'paid';
