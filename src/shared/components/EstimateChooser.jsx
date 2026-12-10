@@ -7,6 +7,7 @@
 // version, so the builder never opens them for editing from here.
 
 import { Plus, Lock, Eye, PencilLine, FileText } from 'lucide-react';
+import { officeLink } from '../lib/officeDevice';
 
 // The client already signed (or the row was replaced by a newer one) —
 // the builder shows it read-only and never saves over it.
@@ -94,7 +95,7 @@ export function buildEstimateEntries(estimates) {
         ? `Approved${first.signed_by ? ` by ${first.signed_by}` : ''} · ${shortDate(first.signed_at || first.approved_at)}`
         : `Last saved ${shortDate(first.updated_at || first.created_at)}`;
       detail = `${MODE_LABEL[first.display_mode] || MODE_LABEL.breakdown} · ${detail}`;
-      viewUrl = `/estimate-view/${first.id}`;
+      viewUrl = officeLink(`/estimate-view/${first.id}`);
     } else if (kind === 'options') {
       title = `${members.length} options — ${members.map((m) => m.option_label || '—').join(' / ')}`;
       status = locked ? STATUS_LOOK.approved : statusOf(first);

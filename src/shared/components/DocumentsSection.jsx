@@ -11,6 +11,7 @@ import VoiceNoteRecorder from './VoiceNoteRecorder';
 import BulkDocumentUpload from './BulkDocumentUpload';
 import ChangeOrdersFolder from './ChangeOrdersFolder';
 import ImageLightbox, { mediaKind } from './ui/ImageLightbox';
+import { officeLink } from '../lib/officeDevice';
 
 // Roles allowed to use the bulk legacy importer at the bottom of the
 // page. Scoped tight on purpose — Brenda + Rafaela only, since this
@@ -320,10 +321,10 @@ export default function DocumentsSection({ job, user, onJobUpdated, onEditEstima
             {rows.map((est, i) => {
               const meta = ESTIMATE_STATUS_META[est.status] || { label: (est.status || 'DRAFT').toUpperCase(), cls: 'bg-gray-200 text-gray-700' };
               const isMulti = rows.length > 1;
-              const link = est.pdf_url
+              const link = officeLink(est.pdf_url
                 || (isMulti
                   ? `/estimate-options/${gid}`
-                  : `/estimate-view/${est.id}`);
+                  : `/estimate-view/${est.id}`));
               return (
                 <div
                   key={est.id}

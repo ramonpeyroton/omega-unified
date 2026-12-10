@@ -22,6 +22,7 @@ import EstimateChooser, { isEstimateLocked } from './EstimateChooser';
 import EstimatePhotosEditor from './EstimatePhotos/EstimatePhotosEditor';
 import { StepBadge } from './JobFullView';
 import { clientEmailsText } from '../lib/clientEmails';
+import { officeLink } from '../lib/officeDevice';
 
 // Stable IDs make sections + items addressable by @dnd-kit. Older
 // estimate rows in the DB lack them — `ensureIds` lazily backfills
@@ -1076,7 +1077,7 @@ export default function EstimateBuilder({ job, user, onJobUpdated, editEstimateI
             </p>
           </div>
           <a
-            href={`/estimate-view/${estimate.id}`}
+            href={officeLink(`/estimate-view/${estimate.id}`)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-green-300 bg-white text-xs font-bold text-green-800 hover:border-green-500 flex-shrink-0"
@@ -1401,7 +1402,7 @@ export default function EstimateBuilder({ job, user, onJobUpdated, editEstimateI
             </p>
             {estimate?.pdf_url && (
               <a
-                href={estimate.pdf_url} target="_blank" rel="noopener noreferrer"
+                href={officeLink(estimate.pdf_url)} target="_blank" rel="noopener noreferrer"
                 className="mt-3 inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-gray-200 text-[10px] font-bold text-omega-charcoal hover:border-omega-orange"
               >
                 <Download className="w-3 h-3" /> Last PDF
@@ -1753,7 +1754,7 @@ export default function EstimateBuilder({ job, user, onJobUpdated, editEstimateI
               // browser (incl. Safari iOS) and leaves the app's own tab intact —
               // returning from Print no longer breaks the SPA view.
               <a
-                href={`/estimate-view/${estimate.id}`}
+                href={officeLink(`/estimate-view/${estimate.id}`)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl border border-gray-200 hover:border-omega-orange text-sm font-bold text-omega-charcoal"

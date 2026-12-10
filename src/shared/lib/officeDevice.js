@@ -17,6 +17,15 @@ export function markOfficeDevice() {
   try { localStorage.setItem(KEY, '1'); } catch { /* private mode etc. */ }
 }
 
+// For links INSIDE the app that open the client's estimate / change order
+// page (View, Preview…). On iPhone the installed app and Safari don't share
+// storage, so the link itself carries the mark. Never use it on a link
+// meant for the client (e.g. "Copy link"). Other URLs pass through as-is.
+export function officeLink(url) {
+  if (!url || !/\/(estimate-view|change-order-view)\//.test(url) || /[?&]office=1/.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}office=1`;
+}
+
 export function isOfficeVisit() {
   let office = false;
   try { office = new URLSearchParams(window.location.search).get('office') === '1'; } catch { /* ignore */ }

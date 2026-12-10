@@ -11,6 +11,7 @@ import {
   FileText, X, Plus, Trash2, DollarSign, Eye, Send, Save, Loader2, ChevronUp, ChevronDown,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { officeLink } from '../lib/officeDevice';
 import { apiFetch } from '../lib/apiFetch';
 import { logAudit } from '../lib/audit';
 import { coItems, coPriceMode, itemsTotal, summarizeCo, coKind, kindMeta, DEFAULT_PLANS_PLAN } from '../lib/changeOrders';
@@ -144,7 +145,7 @@ export default function ChangeOrderEditor({ job, user, co = null, kind: kindProp
     const row = await save();
     setBusy(null);
     if (!row) { win?.close(); return; }
-    const url = `${window.location.origin}/change-order-view/${row.id}`;
+    const url = officeLink(`${window.location.origin}/change-order-view/${row.id}`);
     if (win) win.location.href = url; else window.open(url, '_blank');
     onSaved?.(row);
   }

@@ -22,6 +22,7 @@ import { validateUserPinDetailed } from '../lib/userPin';
 import { coItems, isLegacyCo, isCoVoid, coKind, kindMeta, coNumberLabel } from '../lib/changeOrders';
 import ChangeOrderEditor from './ChangeOrderEditor';
 import { clientEmailsText } from '../lib/clientEmails';
+import { officeLink } from '../lib/officeDevice';
 
 function money(n) {
   return `$${(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
@@ -141,7 +142,7 @@ export default function ChangeOrdersFolder({ job, user, kind = 'change_order' })
           const meta = STATUS_META[co.status] || STATUS_META.draft;
           const isSigned = co.status === 'signed';
           const isVoid = isCoVoid(co);
-          const link = co.pdf_url || coLink(co.id);
+          const link = officeLink(co.pdf_url || coLink(co.id));
           const itemCount = isLegacyCo(co) ? 0 : coItems(co).length;
           return (
             <div key={co.id} className={`px-4 py-3 border-t border-gray-100 flex items-start gap-3 hover:bg-white first:border-t-0 ${isVoid ? 'opacity-60' : ''}`}>
