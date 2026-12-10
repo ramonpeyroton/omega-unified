@@ -237,7 +237,13 @@ function AddPhotosModal({ jobId, onAdd, onClose }) {
               <span className="font-semibold">Choose photos or PDFs</span>
               <span className="text-xs">On a phone or tablet you can also take a photo now</span>
               <input type="file" accept="image/*,application/pdf" multiple className="hidden"
-                onChange={(e) => { const f = e.target.files; e.target.value = ''; onFiles(f); }} />
+                onChange={(e) => {
+                  // Copy BEFORE clearing: e.target.files is live and clearing
+                  // the value empties it (photos silently never uploaded).
+                  const f = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  onFiles(f);
+                }} />
             </label>
           ) : jobPhotos === null ? (
             <p className="flex items-center gap-2 text-sm text-omega-stone"><Loader2 className="w-4 h-4 animate-spin" /> Loading this job's photos…</p>
