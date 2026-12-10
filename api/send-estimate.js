@@ -630,7 +630,7 @@ async function handleEstimateOpened(estimateId, res) {
         .order('updated_at', { ascending: false }).limit(1).maybeSingle();
       const to = company?.email;
       if (to) {
-        const openLink = `${PUBLIC_APP_URL.replace(/\/$/, '')}/estimate-view/${estimateId}`;
+        const openLink = `${PUBLIC_APP_URL.replace(/\/$/, '')}/estimate-view/${estimateId}?office=1`;
         const html = renderOpenedEmailHTML({ estimate, job, openLink });
         const subject = `📬 Estimate opened — ${job?.client_name || 'client'}${estimate.estimate_number ? ` (#${estimate.estimate_number})` : ''}`;
         await fetch('https://api.resend.com/emails', {
@@ -801,7 +801,7 @@ async function handleChangeOrderOpened(coId, res) {
           .from('company_settings').select('*').order('updated_at', { ascending: false }).limit(1).maybeSingle();
         const to = company?.email;
         if (to) {
-          const link = `${PUBLIC_APP_URL.replace(/\/$/, '')}/change-order-view/${coId}`;
+          const link = `${PUBLIC_APP_URL.replace(/\/$/, '')}/change-order-view/${coId}?office=1`;
           const subject = `📬 Change order opened — ${clientName}`;
           const html = `<!doctype html>
 <html><body style="margin:0;padding:24px;background:#f5f5f3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#2C2C2A;">

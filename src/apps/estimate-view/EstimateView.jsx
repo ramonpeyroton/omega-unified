@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import html2pdf from 'html2pdf.js';
 import { printableClone } from '../../shared/lib/pdfExport';
 import { supabase } from '../../shared/lib/supabase';
+import { isOfficeVisit } from '../../shared/lib/officeDevice';
 import { DEFAULT_ESTIMATE_DISCLAIMERS } from '../../shared/data/estimateDisclaimers';
 import { priceMode, sectionPrice, estimateTotal } from '../../shared/lib/estimatePricing';
 import EstimateDiscountLines from '../../shared/components/EstimateDiscountLines';
@@ -71,7 +72,8 @@ export default function EstimateView() {
         // at 12. The endpoint stamps client_opened_at and emails Omega
         // only on the FIRST open per estimate — repeated reloads from
         // the same client won't spam. Fire-and-forget.
-        try {
+        // Office visits (logged-in browsers, ?office=1 links) don't count.
+        if (!isOfficeVisit()) try {
           fetch('/api/send-estimate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

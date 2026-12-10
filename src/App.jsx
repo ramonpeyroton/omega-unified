@@ -23,6 +23,7 @@ import {
   PUBLIC_BUCKET, ADMIN_BUCKET,
   loadSession, saveSession, clearSession,
 } from './shared/lib/authStorage';
+import { markOfficeDevice } from './shared/lib/officeDevice';
 
 // Admin uses its own storage bucket so a public login doesn't clobber
 // an admin session and vice-versa. Admin is also reachable only via the
@@ -85,6 +86,10 @@ export default function App() {
     clearSession(PUBLIC_BUCKET);
     setUser(null);
   };
+
+  // Any browser someone uses logged in counts as an office device from now
+  // on — its visits to the public estimate pages never alert "client opened".
+  useEffect(() => { if (user || adminUser) markOfficeDevice(); }, [user, adminUser]);
 
   // Guard the browser back button once someone is logged in. Instead of
   // just pinning in place, we dispatch a synthetic back-nav event — each

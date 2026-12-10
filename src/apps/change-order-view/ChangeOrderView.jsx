@@ -3,6 +3,7 @@ import html2pdf from 'html2pdf.js';
 import { printableClone } from '../../shared/lib/pdfExport';
 import { Printer, Download } from 'lucide-react';
 import { supabase } from '../../shared/lib/supabase';
+import { isOfficeVisit } from '../../shared/lib/officeDevice';
 import { coItems, coPriceMode, coNumberLabel, isCoVoid, coKind, coTerms, coTermsText, coPaymentPlan } from '../../shared/lib/changeOrders';
 import { SERVICE_LABEL, parseJobServices } from '../../shared/data/services';
 
@@ -68,7 +69,8 @@ export default function ChangeOrderView() {
 
         // First-open beacon — co-located in send-estimate.js (?action=opened)
         // because Vercel Hobby caps functions at 12. Fire-and-forget.
-        try {
+        // Office visits (logged-in browsers, ?office=1 links) don't count.
+        if (!isOfficeVisit()) try {
           fetch('/api/send-estimate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
