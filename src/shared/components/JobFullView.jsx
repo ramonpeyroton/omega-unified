@@ -4,7 +4,7 @@ import {
   User as UserIcon, Briefcase, HardHat, FileText, Hammer, Sparkles, ClipboardEdit,
   AlertCircle, DollarSign, Clock, Receipt, ArrowRight, TrendingUp, Info, MessageSquare,
   FolderClosed, RotateCcw, UserPlus, Globe, Loader2, Plus, MoreHorizontal, UsersRound,
-  ChevronDown, ExternalLink, XCircle,
+  ChevronDown, ExternalLink, XCircle, PencilRuler,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Toast from './Toast';
@@ -21,6 +21,7 @@ import CostProjectionSection from './CostProjectionSection';
 import ContactSection from './ContactSection';
 import DocumentsSection from './DocumentsSection';
 import EstimateBuilder from './EstimateBuilder';
+import ScopeOfWorkTab from './ScopeOfWork/ScopeOfWorkTab';
 import MaterialsSection from './MaterialsSection';
 import JobSubcontractorsSection from './JobSubcontractorsSection';
 import JobCoverPhotoUpload from './JobCoverPhotoUpload';
@@ -43,6 +44,11 @@ const FINANCIAL_ROLES = new Set(['owner', 'operations', 'admin', 'sales', 'sales
 
 // Roles allowed to see the Estimate tab (what the client receives).
 const ESTIMATE_ROLES = new Set(['sales', 'salesperson', 'owner', 'operations', 'admin']);
+
+// Roles allowed to see the Scope of Work tab. It has no prices, so the field
+// (manager), the front desk and marketing read it too. Only sales, owner and
+// admin edit or approve it — that rule lives in sow/model.js (canEditScope).
+const SCOPE_ROLES = new Set([...ESTIMATE_ROLES, 'marketing', 'manager', 'receptionist']);
 
 // Roles allowed to see the Contact tab (send SMS / WhatsApp to subs + client).
 const CONTACT_ROLES = new Set(['manager', 'owner', 'operations', 'admin', 'sales', 'salesperson']);
@@ -197,7 +203,8 @@ export default function JobFullView({
   // Read-only-basic view (Rafaela + Gabriel): Details + Daily Logs
   // tabs only, no Edit/Delete/Reset/Estimate-Flow buttons. Every
   // other role check below carries an explicit `&& !readOnlyBasic` so
-  // it evaluates to false for these roles, hiding their tabs.
+  // it evaluates to false for these roles, hiding their tabs. The one
+  // exception is Scope of Work: they read it (no prices), never edit it.
   const readOnlyBasic    = READ_ONLY_BASIC_ROLES.has(user?.role);
   // Gabriel (manager) is read-only-basic AND specifically blocked from
   // editing the client info on the Details tab — he's the field guy,
@@ -205,6 +212,7 @@ export default function JobFullView({
   const editBlocked      = READ_ONLY_EDIT_BLOCKED.has(user?.role);
   const canSeeFinancials = !readOnlyBasic && FINANCIAL_ROLES.has(user?.role);
   const canSeeEstimate   = !readOnlyBasic && ESTIMATE_ROLES.has(user?.role);
+  const canSeeScope      = SCOPE_ROLES.has(user?.role);
   const canContact       = !readOnlyBasic && CONTACT_ROLES.has(user?.role);
   const canSeeSubs       = !readOnlyBasic && SUBS_ROLES.has(user?.role);
 
@@ -415,6 +423,8 @@ export default function JobFullView({
   const TABS = readOnlyBasic
     ? [
         { id: 'daily',   label: 'Daily Logs', icon: FileText },
+        // Read-only here: what each sub has to do, with the drawings.
+        canSeeScope && { id: 'scope', label: 'Scope of Work', icon: PencilRuler },
         // Rafaela plans each phase (sub + dates) for the office TV calendar.
         user?.role === 'receptionist' && { id: 'phases',    label: 'Phases',    icon: HardHat },
         user?.role === 'receptionist' && { id: 'documents', label: 'Documents', icon: FolderClosed },
@@ -424,6 +434,10 @@ export default function JobFullView({
         { id: 'daily',     label: 'Daily Logs', icon: FileText },
         { id: 'report',    label: 'Report',     icon: Sparkles },
         canSeeEstimate   && { id: 'estimate',   label: 'Estimate',   icon: Receipt },
+        // Scope of Work: one sheet per sub, generated from the estimate.
+        // Marketing reads it too (Ramon), though the Estimate tab is hidden there.
+        // Manager and receptionist get it in their own short list above.
+        canSeeScope      && { id: 'scope',      label: 'Scope of Work', icon: PencilRuler },
         { id: 'phases',    label: 'Phases',     icon: HardHat },
         canSeeSubs       && { id: 'subs',       label: 'Subs',       icon: HardHat },
         canContact       && { id: 'contact',    label: 'Contact',    icon: MessageSquare },
@@ -733,7 +747,7 @@ export default function JobFullView({
         {/* Daily Logs: full-height + no max-width + no padding so the
             rich tab can fill the space edge-to-edge.
             Other tabs: centered 5xl column with padding for readability. */}
-        <div className={tab === 'daily' ? 'h-full' : 'max-w-5xl mx-auto p-4 sm:p-6'}>
+        <div className={tab === 'daily' ? 'h-full' : tab === 'scope' ? 'max-w-7xl mx-auto p-3 sm:p-6' : 'max-w-5xl mx-auto p-4 sm:p-6'}>
           {tab === 'report' && (
             <div className="space-y-5">
               <ProjectReportSection
@@ -901,6 +915,10 @@ export default function JobFullView({
                 onJobUpdated={(u) => { setJob(u); onJobUpdated?.(u); }}
               />
             </div>
+          )}
+
+          {tab === 'scope' && canSeeScope && (
+            <ScopeOfWorkTab job={job} user={user} />
           )}
 
           {tab === 'financials' && canSeeFinancials && (

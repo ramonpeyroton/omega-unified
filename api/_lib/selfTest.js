@@ -39,6 +39,8 @@ const SCHEMA = {
   'subcontractors': ['subcontractors', 'id, name, contact_name, phone'],
   'purchase lists': ['purchase_lists', 'id, job_id, status'],
   'audit log': ['audit_log', 'id, timestamp, user_name, action, entity_type, details'],
+  'scope of work': ['scopes_of_work', 'id, job_id, status, version, data, updated_by, updated_at, approved_by, approved_at'],
+  'scope of work history': ['scope_of_work_history', 'id, scope_id, job_id, version, action, summary, user_name, usage, snapshot, created_at'],
   'error log': ['client_errors', 'id, created_at, message, url, user_name'],
 };
 

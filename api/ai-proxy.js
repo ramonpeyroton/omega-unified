@@ -206,7 +206,7 @@ async function handleClaude(res, body) {
 
   const {
     prompt, maxTokens = 2500, prefill, allowTruncation,
-    messages: rawMessages, model, tools, anthropicBeta, effort,
+    messages: rawMessages, model, tools, anthropicBeta, effort, timeoutMs,
   } = body;
 
   // Callers send EITHER a simple text `prompt`, OR a full `messages`
@@ -237,7 +237,8 @@ async function handleClaude(res, body) {
   // Sonnet 5.5's safety classifiers can decline a request by mistake;
   // "default" fallbacks re-run it on Anthropic's recommended model inside
   // the same call instead of returning the refusal.
-  if (String(payload.model).startsWith('claude-sonnet-5-5')) {
+  // Same for Fable 5.2 and Opus 5.5 (Scope of Work).
+  if (/^claude-(sonnet-5-5|opus-5-5|fable-5-2)/.test(String(payload.model))) {
     payload.fallbacks = 'default';
     betas.push('server-side-fallback-2026-07-01');
   }
@@ -251,7 +252,9 @@ async function handleClaude(res, body) {
   if (betas.length) headers['anthropic-beta'] = [...new Set(betas)].join(',');
 
   const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  // Callers with long jobs (Scope of Work) may ask for more time, up to 280 s.
+  const limit = Math.min(280_000, Math.max(TIMEOUT_MS, Number(timeoutMs) || 0));
+  const t = setTimeout(() => controller.abort(), limit);
 
   try {
     const r = await fetch(ANTHROPIC_URL, {

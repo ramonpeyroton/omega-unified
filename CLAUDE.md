@@ -473,6 +473,7 @@ de Junho/26 sem ler a seção inteira de "Última atualização":
   `anthropicBeta` (header), `effort` (→ `output_config.effort`). Pro
   `claude-sonnet-5-5` o proxy põe sozinho `fallbacks: "default"` + beta
   `server-side-fallback-2026-07-01`.
+- **Scope of Work (16/12/26)** usa Fable 5.2 + Opus 5.5 + Haiku 5.5 e manda `timeoutMs` — ver a entrada de 16/12.
 - **Modelos em uso (09/10/26):** Haiku 4.5 (`claude-haiku-4-5-20251001`,
   default do proxy) e **Sonnet 5.5** (`claude-sonnet-5-5`, effort `low`)
   nos scans de material (manager/owner Warehouse), leitura de recibo
@@ -589,6 +590,59 @@ iniciar o próximo. Sem trabalho não-commitado entre sprints.
 ---
 
 ## Última atualização
+
+**2026-12-16 (Scope of Work — aba nova no card da obra)** — Ramon + Claude (Fable 5.2).
+
+- **O que é:** depois do estimate, a IA escreve uma folha por subcontratista, na ordem da obra,
+  com desenhos, **sem preço** (preço nunca vai no prompt). Aba **Scope of Work** no `JobFullView`,
+  entre Estimate e Phases. Veem todos menos screen (`SCOPE_ROLES` no `JobFullView`): sales,
+  owner, operations, admin, marketing e também manager (Joel) e receptionist, que não veem a aba
+  Estimate. **Editam e aprovam só sales (Attila), owner (Inácio) e admin** (`canEditScope`);
+  o resto só lê e imprime.
+- **Arquivos:** tela em `src/shared/components/ScopeOfWork/` (`ScopeOfWorkTab` = fluxo,
+  `Panels` = gerar / lista de subs / correções / perguntas / impressão, `Sheet` = folha do sub,
+  `Drawing` = desenho com módulos arrastáveis, `Dialogs` = carregando / erro / PIN / histórico);
+  regras em `src/shared/lib/sow/` (`model.js` puro e testado, `ai.js` chamadas da IA,
+  `source.js` junta estimates + questionário + notas + chat + fotos, `store.js` banco).
+- **Fluxo:** Generate (escolhe os estimates) → janela de carregamento que bloqueia a tela →
+  se a IA achou algo faltando ou contraditório a tela abre **travada** com as perguntas →
+  respostas reescrevem as folhas → revisão sub por sub (caixa **Corrections** em cima) →
+  **"?" vermelho** em cada sub que falta conferir → Approve com PIN (só libera sem nenhum "?";
+  clicar antes disso lista o que falta) → Print / PDF por sub ou todos.
+  Idioma EN / PT / ES por sub, traduzido na hora e guardado. Texto só se edita em EN.
+- **Tela de revisão (pedido do Ramon em 16/12):** a lista da esquerda tem **só os subs** — sem
+  "Overview" e sem lista de áreas/desenhos. A página de cada sub é: perguntas abertas daquele
+  sub → a folha (começa pelos avisos) → **os desenhos no fim** → botão "‹Sub› is right". O "?"
+  do sub cobre as perguntas dele, os desenhos dele e a revisão dele. Um desenho usado por vários
+  subs é o mesmo: conferido num, fica conferido em todos. Pergunta sem sub aparece num cartão
+  acima da lista. Desenho que nenhuma folha usa não trava a aprovação (`usedAreaIds`); na
+  geração, desenho sem dono vai para todas as folhas, e num merge de subs a folha reescrita
+  herda os desenhos que ficariam sem dono (`applyPatch`).
+- **Controle de quem mexeu:** `scopes_of_work` (1 linha por obra: status, versão, `data` jsonb) +
+  `scope_of_work_history` (cada ação: quem, quando, resumo, cópia do escopo e custo da IA).
+  Botão History. Aprovado trava; "Change it" (PIN) abre a versão seguinte. Salvar confere
+  `updated_at` — se outra pessoa salvou antes, avisa em vez de sobrescrever.
+- **Migration 095 — já rodada (16/12)** (`migrations/095_scopes_of_work.sql`). As 2 tabelas
+  estão no `SCHEMA` do teste diário e entram sozinhas no backup (ele lista as tabelas pelo banco).
+- **IA** (`SOW_AI` em `ai.js`, tudo pelo `/api/ai-proxy`): plano, desenhos e correções =
+  Fable 5.2; fotos e folhas = Opus 5.5; tradução = Haiku 5.5. Várias chamadas curtas feitas pelo
+  navegador (fotos em lotes de 9, encolhidas para 1100 px). O proxy aceita `timeoutMs` (até
+  280 s; o limite da Vercel é 300 s) e manda `fallbacks: "default"` para Fable 5.2 / Opus 5.5.
+  Erro 429/529 espera e tenta de novo; estouro de tempo ou de tamanho tenta com menos
+  "effort"; modelo indisponível cai para Opus 5.5. Falha abre janela dizendo a etapa e o motivo,
+  e "Try again" continua de onde parou. Custo estimado: ~US$1,50–4 por geração,
+  ~US$0,30–1 por correção ou rodada de respostas; o real fica no History.
+- **Regras da casa no prompt** (`HOUSE`): Omega compra o rough, cliente compra os finishes;
+  RedGard, cement board no shower, Hardie board no resto do banheiro; não adivinhar — vira pergunta.
+- **Não testado com a IA de verdade** (local não tem chave). Conferido com IA simulada na prévia
+  local (não commitada, em `.git/info/exclude`): `sow-preview.html?state=none|blocked|review|ready|approved`
+  `&role=sales|owner|marketing|manager|receptionist` `&fail=plan|sheet|draw&failn=12`. Dados de teste da Houda em
+  `sow-teste-houda/` (também só local).
+- Testes: `tests/scopeOfWork.test.js` (19). Total agora 46.
+- **Publicado em 16/12.** Falta a 1ª geração de verdade (Attila ou Inácio) para conferir
+  qualidade do texto e dos desenhos, tempo e custo, e ajustar `SOW_AI` se precisar.
+
+---
 
 **2026-11-27 (Monitoramento: relógio confiável, vigia de saúde, registro de erros)** — Ramon + Claude (Fable 5.2).
 

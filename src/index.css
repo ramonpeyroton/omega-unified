@@ -55,3 +55,19 @@
   aside { display: none !important; }
   body { background: white !important; }
 }
+
+/* Scope of Work — printing. The sheets are rendered into #sow-print-root
+   (outside the app) and are the only thing on paper: one sub per page. */
+#sow-print-root { position: fixed; left: -200vw; top: 0; width: 8in; background: #fff; }
+@media print {
+  body.sow-printing > *:not(#sow-print-root) { display: none !important; }
+  body.sow-printing { background: #fff !important; }
+  body.sow-printing #sow-print-root { position: static; width: auto; left: auto; }
+  .sow-sheet { break-after: page; font-size: 12.5px; }
+  .sow-sheet:last-child { break-after: auto; }
+  .sow-avoid-break { break-inside: avoid; }
+  .sow-keep-with-next { break-after: avoid; }
+  .sow-page-break { break-before: page; }
+  .sow-two { grid-template-columns: 1fr 1fr; }
+  .sow-sheet svg { max-height: 8.6in; }
+}
